@@ -64,6 +64,7 @@ func _init_preview_board() -> void:
 func _connect_hud_signals() -> void:
 	hud.ai_speed_changed.connect(func(spd: int): ai_controller.set_speed(spd))
 	hud.ai_pause_toggled.connect(func(p: bool): ai_controller.set_paused(p))
+	hud.map_mode_toggled.connect(func(use_cont: bool): board_3d.set_continent_color_mode(use_cont))
 	hud.reset_camera_requested.connect(func(): board_3d.camera_rig.reset_view())
 	hud.save_requested.connect(_manual_save)
 	hud.menu_return_setup_requested.connect(_return_to_setup)

@@ -12,7 +12,7 @@ var _filter_btns: Dictionary = {}
 
 func _ready() -> void:
 	add_theme_stylebox_override("panel", UITheme.panel_box(UITheme.BG_DARK, UITheme.BORDER_SUBTLE, 10, 1, 10))
-	custom_minimum_size = Vector2(285, 0)
+	custom_minimum_size = Vector2(252, 0)
 
 	var root := VBoxContainer.new()
 	root.add_theme_constant_override("separation", 8)
@@ -129,4 +129,4 @@ func _on_toggle_collapsed() -> void:
 	_collapsed = not _collapsed
 	_content_box.visible = not _collapsed
 	_toggle_btn.text = "«" if _collapsed else "»"
-	custom_minimum_size = Vector2(56, 0) if _collapsed else Vector2(285, 0)
+	custom_minimum_size = Vector2(56, 0) if _collapsed else Vector2(252, 0)

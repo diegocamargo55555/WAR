@@ -13,48 +13,76 @@ enum HighlightState {
 var territory_id: String = ""
 var continent_id: String = ""
 var center_2d: Vector2 = Vector2.ZERO
+var center_elev: float = TerritoryMeshBuilder.TILE_HEIGHT
 var display_name: String = ""
+var is_mirror: bool = false
 
 var _mesh_instance: MeshInstance3D
+var _frontier_instance: MeshInstance3D
+var _border_instance: MeshInstance3D
 var _static_body: StaticBody3D
-var _top_mat: StandardMaterial3D
+var _top_mat: ShaderMaterial
 var _side_mat: StandardMaterial3D
+var _frontier_mat: StandardMaterial3D
+var _border_mat: StandardMaterial3D
 
-var _troop_root: Node3D
-var _troop_mesh_mat: StandardMaterial3D
-var _troop_accent_mat: StandardMaterial3D
-var _troop_tier: int = -1
+var _badge_root: Node3D
+var _badge_disc: MeshInstance3D
+var _badge_mat: StandardMaterial3D
 var _troop_label: Label3D
-var _name_label: Label3D
 
 var _owner_color_id: String = "white"
+var _continent_mode: bool = false
 var _troops: int = 1
 var _highlight: int = HighlightState.NORMAL
 var _hovered: bool = false
 var _pulse_time: float = 0.0
 var _elev_tween: Tween
 
-func setup(t_data: Dictionary) -> void:
+func setup(t_data: Dictionary, seed_idx: int = 1, mirror_offset: Vector2 = Vector2.ZERO) -> void:
 	territory_id = str(t_data["id"])
 	continent_id = str(t_data["continent"])
-	center_2d = t_data["center"]
 	display_name = str(t_data["name"])
-	name = "Territory_" + territory_id
+	is_mirror = mirror_offset != Vector2.ZERO
+	name = ("Mirror_" if is_mirror else "Territory_") + territory_id
+
+	var raw_poly: PackedVector2Array = t_data["polygon"]
+	var poly := PackedVector2Array()
+	for p in raw_poly:
+		poly.append(p + mirror_offset)
+
+	center_2d = t_data["center"] + mirror_offset
+	center_elev = TerritoryMeshBuilder.TILE_HEIGHT
 
 	var cdata := MapData.get_continent(continent_id)
 	var cont_tint: Color = cdata["tint"]
 
-	var mesh := TerritoryMeshBuilder.build_territory_mesh(t_data["polygon"])
+	var frontier_mask: PackedByteArray = t_data.get("frontier_mask", PackedByteArray())
+	var mesh := TerritoryMeshBuilder.build_territory_mesh(poly, seed_idx)
+	var frontier_mesh := TerritoryMeshBuilder.build_frontier_ribbon(poly, frontier_mask, 0.017, 0.004)
+	var border_mesh := TerritoryMeshBuilder.build_border_ribbon(poly, 0.036, 0.007)
 
-	_top_mat = StandardMaterial3D.new()
-	_top_mat.roughness = 0.55
-	_top_mat.metallic = 0.08
-	_top_mat.albedo_color = Color(0.5, 0.5, 0.5)
+	var shader := load("res://shaders/victoria_territory.gdshader") as Shader
+	_top_mat = ShaderMaterial.new()
+	if shader != null:
+		_top_mat.shader = shader
+	_top_mat.set_shader_parameter("continent_color", cont_tint)
+	_top_mat.set_shader_parameter("continent_mode", 0.0)
 
 	_side_mat = StandardMaterial3D.new()
-	_side_mat.roughness = 0.65
-	_side_mat.metallic = 0.15
-	_side_mat.albedo_color = cont_tint.darkened(0.28)
+	_side_mat.roughness = 0.95
+	_side_mat.metallic = 0.0
+	_side_mat.albedo_color = Color(0.025, 0.038, 0.095)
+
+	# Fronteira interna fina e discreta (somente entre vizinhos — costas ficam limpas como no original!)
+	_frontier_mat = StandardMaterial3D.new()
+	_frontier_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_frontier_mat.albedo_color = Color(0.032, 0.045, 0.105)
+
+	# Contorno completo de realce (exibido apenas em hover, seleção ou alvo!)
+	_border_mat = StandardMaterial3D.new()
+	_border_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_border_mat.albedo_color = Color(0.95, 0.98, 1.0)
 
 	_mesh_instance = MeshInstance3D.new()
 	_mesh_instance.mesh = mesh
@@ -63,7 +91,20 @@ func setup(t_data: Dictionary) -> void:
 	_mesh_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	add_child(_mesh_instance)
 
-	# Colisor exato para raycast 3D do mouse
+	_frontier_instance = MeshInstance3D.new()
+	_frontier_instance.mesh = frontier_mesh
+	_frontier_instance.material_override = _frontier_mat
+	_frontier_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_frontier_instance)
+
+	_border_instance = MeshInstance3D.new()
+	_border_instance.mesh = border_mesh
+	_border_instance.material_override = _border_mat
+	_border_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_border_instance.visible = false
+	add_child(_border_instance)
+
+	# Colisor preciso (tanto no território real quanto na cópia espelhada lateral)
 	_static_body = StaticBody3D.new()
 	_static_body.set_meta("territory_id", territory_id)
 	var col_shape := CollisionShape3D.new()
@@ -71,44 +112,44 @@ func setup(t_data: Dictionary) -> void:
 	_static_body.add_child(col_shape)
 	add_child(_static_body)
 
-	# Miniatura 3D de tropa + rótulos no centro do território
-	_troop_root = Node3D.new()
-	_troop_root.position = Vector3(center_2d.x, TerritoryMeshBuilder.TILE_HEIGHT, center_2d.y)
-	add_child(_troop_root)
+	# Medalhão circular limpo e centralizado (sem texto borrado embaixo!)
+	_badge_root = Node3D.new()
+	_badge_root.position = Vector3(center_2d.x, center_elev + 0.12, center_2d.y)
+	add_child(_badge_root)
 
-	_troop_mesh_mat = StandardMaterial3D.new()
-	_troop_mesh_mat.roughness = 0.35
-	_troop_mesh_mat.metallic = 0.22
+	_badge_mat = StandardMaterial3D.new()
+	_badge_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_badge_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	_badge_mat.no_depth_test = true
+	_badge_mat.render_priority = 3
+	_badge_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_badge_mat.albedo_texture = _get_circle_badge_texture()
+	_badge_mat.albedo_color = Color(0.16, 0.18, 0.24)
 
-	_troop_accent_mat = StandardMaterial3D.new()
-	_troop_accent_mat.albedo_color = Color(0.92, 0.78, 0.32)
-	_troop_accent_mat.roughness = 0.28
-	_troop_accent_mat.metallic = 0.65
+	_badge_disc = MeshInstance3D.new()
+	var qm := QuadMesh.new()
+	qm.size = Vector2(0.42, 0.42)
+	_badge_disc.mesh = qm
+	_badge_disc.material_override = _badge_mat
+	_badge_root.add_child(_badge_disc)
 
 	_troop_label = Label3D.new()
-	_troop_label.position = Vector3(center_2d.x, TerritoryMeshBuilder.TILE_HEIGHT + 0.58, center_2d.y)
 	_troop_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	_troop_label.no_depth_test = true
+	_troop_label.render_priority = 4
 	_troop_label.font_size = 54
-	_troop_label.outline_size = 14
-	_troop_label.pixel_size = 0.0068
+	_troop_label.outline_size = 11
+	_troop_label.pixel_size = 0.0056
 	_troop_label.modulate = Color.WHITE
-	_troop_label.outline_modulate = Color(0.05, 0.07, 0.11, 0.95)
+	_troop_label.outline_modulate = Color(0.04, 0.05, 0.09, 0.98)
 	_troop_label.text = "1"
-	add_child(_troop_label)
+	_badge_root.add_child(_troop_label)
 
-	_name_label = Label3D.new()
-	_name_label.position = Vector3(center_2d.x, TerritoryMeshBuilder.TILE_HEIGHT + 0.03, center_2d.y + 0.38)
-	_name_label.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
-	_name_label.font_size = 28
-	_name_label.outline_size = 9
-	_name_label.pixel_size = 0.0056
-	_name_label.modulate = Color(0.96, 0.97, 1.0, 0.92)
-	_name_label.outline_modulate = Color(0.04, 0.06, 0.09, 0.95)
-	_name_label.text = display_name
-	add_child(_name_label)
-
-	_rebuild_troop_model(0)
+func set_continent_mode(use_continents: bool) -> void:
+	_continent_mode = use_continents
+	if _top_mat != null:
+		_top_mat.set_shader_parameter("continent_mode", 1.0 if use_continents else 0.0)
+	_update_badge_colors()
 
 func update_state(color_id: String, troops: int) -> void:
 	var owner_changed := color_id != _owner_color_id
@@ -118,24 +159,31 @@ func update_state(color_id: String, troops: int) -> void:
 
 	var main_col := WarTypes.color_main(color_id)
 	var dark_col := WarTypes.color_dark(color_id)
-	var cont_tint: Color = MapData.get_continent(continent_id)["tint"]
-
-	# Mistura leve com o tom do continente para manter identidade visual rica
-	_top_mat.albedo_color = main_col.lerp(cont_tint, 0.14)
-	_troop_mesh_mat.albedo_color = main_col.lightened(0.10)
-	_side_mat.albedo_color = cont_tint.lerp(dark_col, 0.38)
-
+	_top_mat.set_shader_parameter("owner_color", main_col)
+	_side_mat.albedo_color = dark_col.darkened(0.68)
 	_troop_label.text = str(troops)
-	_troop_label.modulate = Color(1.0, 0.96, 0.78) if troops >= 10 else Color.WHITE
-
-	var tier := 0 if troops < 5 else (1 if troops < 10 else 2)
-	if tier != _troop_tier:
-		_rebuild_troop_model(tier)
+	_update_badge_colors()
 
 	if owner_changed:
 		_animate_bounce(1.32)
 	elif troops_changed:
-		_animate_bounce(1.16)
+		_animate_bounce(1.18)
+
+func _update_badge_colors() -> void:
+	if _badge_mat == null:
+		return
+	if _continent_mode:
+		var main_col := WarTypes.color_main(_owner_color_id)
+		var txt_col := WarTypes.color_text(_owner_color_id)
+		_badge_mat.albedo_color = main_col
+		_troop_label.modulate = txt_col
+		_troop_label.outline_modulate = Color(0.95, 0.95, 0.95, 0.8) if txt_col.r < 0.3 else Color(0.04, 0.05, 0.08, 0.98)
+	else:
+		# Medalhão escuro elegante de alto contraste sobre o território colorido
+		var main_col := WarTypes.color_main(_owner_color_id)
+		_badge_mat.albedo_color = main_col.darkened(0.58)
+		_troop_label.modulate = Color.WHITE
+		_troop_label.outline_modulate = Color(0.03, 0.04, 0.08, 0.98)
 
 func set_highlight(state: int) -> void:
 	if _highlight == state:
@@ -150,7 +198,7 @@ func set_hovered(h: bool) -> void:
 	_apply_visual_highlight()
 
 func get_top_world_pos() -> Vector3:
-	return Vector3(center_2d.x, TerritoryMeshBuilder.TILE_HEIGHT + position.y, center_2d.y)
+	return Vector3(center_2d.x, center_elev + position.y, center_2d.y)
 
 func _process(delta: float) -> void:
 	if _highlight in [HighlightState.ATTACK_TARGET, HighlightState.FORTIFY_TARGET, HighlightState.REINFORCE_TARGET, HighlightState.SELECTED]:
@@ -158,147 +206,76 @@ func _process(delta: float) -> void:
 		var pulse := 0.5 + 0.5 * sin(_pulse_time)
 		match _highlight:
 			HighlightState.SELECTED:
-				_top_mat.emission = Color(1.0, 0.84, 0.30)
-				_top_mat.emission_energy_multiplier = 0.14 + pulse * 0.14
+				_top_mat.set_shader_parameter("highlight_color", Color(1.0, 0.92, 0.45))
+				_top_mat.set_shader_parameter("highlight_strength", 0.16 + pulse * 0.12)
+				_border_mat.albedo_color = Color(1.0, 0.94, 0.45)
 			HighlightState.ATTACK_TARGET:
-				_top_mat.emission = Color(1.0, 0.22, 0.18)
-				_top_mat.emission_energy_multiplier = 0.16 + pulse * 0.24
+				_top_mat.set_shader_parameter("highlight_color", Color(1.0, 0.28, 0.24))
+				_top_mat.set_shader_parameter("highlight_strength", 0.18 + pulse * 0.22)
+				_border_mat.albedo_color = Color(1.0, 0.35 + pulse * 0.3, 0.30)
 			HighlightState.FORTIFY_TARGET:
-				_top_mat.emission = Color(0.18, 0.82, 0.96)
-				_top_mat.emission_energy_multiplier = 0.14 + pulse * 0.20
+				_top_mat.set_shader_parameter("highlight_color", Color(0.24, 0.90, 1.0))
+				_top_mat.set_shader_parameter("highlight_strength", 0.16 + pulse * 0.18)
+				_border_mat.albedo_color = Color(0.38, 0.94, 1.0)
 			HighlightState.REINFORCE_TARGET:
-				_top_mat.emission = Color(0.30, 0.92, 0.48)
-				_top_mat.emission_energy_multiplier = 0.08 + pulse * 0.12
-	elif _hovered:
-		_top_mat.emission_enabled = true
-		_top_mat.emission = Color(0.95, 0.96, 1.0)
-		_top_mat.emission_energy_multiplier = 0.20
+				# Nunca lava a cor do território durante o reforço — pulsa apenas a borda!
+				_top_mat.set_shader_parameter("highlight_strength", 0.0)
+				_border_mat.albedo_color = Color(0.88, 0.96, 1.0).lerp(Color(0.30, 0.95, 0.55), 0.35 + pulse * 0.55)
 
 func _apply_visual_highlight() -> void:
 	var target_y := 0.0
+	_top_mat.set_shader_parameter("hover_strength", 1.0 if _hovered else 0.0)
+
 	match _highlight:
 		HighlightState.SELECTED:
-			target_y = 0.22
-			_top_mat.emission_enabled = true
+			target_y = 0.09
+			_border_instance.visible = true
 		HighlightState.ATTACK_TARGET:
-			target_y = 0.11 if not _hovered else 0.18
-			_top_mat.emission_enabled = true
+			target_y = 0.045 if not _hovered else 0.08
+			_border_instance.visible = true
 		HighlightState.FORTIFY_TARGET:
-			target_y = 0.10 if not _hovered else 0.17
-			_top_mat.emission_enabled = true
+			target_y = 0.045 if not _hovered else 0.08
+			_border_instance.visible = true
 		HighlightState.REINFORCE_TARGET:
-			target_y = 0.05 if not _hovered else 0.15
-			_top_mat.emission_enabled = true
+			target_y = 0.015 if not _hovered else 0.06
+			_top_mat.set_shader_parameter("highlight_strength", 0.0)
+			_border_instance.visible = true
 		_:
-			if _hovered:
-				target_y = 0.12
-				_top_mat.emission_enabled = true
-				_top_mat.emission = Color(0.95, 0.96, 1.0)
-				_top_mat.emission_energy_multiplier = 0.20
-			else:
-				target_y = 0.0
-				_top_mat.emission_enabled = false
-				_top_mat.emission_energy_multiplier = 0.0
+			target_y = 0.05 if _hovered else 0.0
+			_top_mat.set_shader_parameter("highlight_strength", 0.0)
+			_border_instance.visible = _hovered
+			_border_mat.albedo_color = Color(0.95, 0.98, 1.0)
 
 	if _elev_tween and _elev_tween.is_valid():
 		_elev_tween.kill()
 	_elev_tween = create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-	_elev_tween.tween_property(self, "position:y", target_y, 0.14)
+	_elev_tween.tween_property(self, "position:y", target_y, 0.12)
 
 func _animate_bounce(peak_scale: float) -> void:
 	var tw := create_tween().set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	_troop_root.scale = Vector3.ONE * peak_scale
-	tw.tween_property(_troop_root, "scale", Vector3.ONE, 0.22)
+	_badge_root.scale = Vector3.ONE * peak_scale
+	tw.tween_property(_badge_root, "scale", Vector3.ONE, 0.20)
 
-func _rebuild_troop_model(tier: int) -> void:
-	_troop_tier = tier
-	for child in _troop_root.get_children():
-		child.queue_free()
+static var _badge_tex_cache: ImageTexture = null
 
-	# Base de ficha de tabuleiro
-	var base := MeshInstance3D.new()
-	var base_cyl := CylinderMesh.new()
-	base_cyl.top_radius = 0.20
-	base_cyl.bottom_radius = 0.23
-	base_cyl.height = 0.07
-	base_cyl.radial_segments = 16
-	base.mesh = base_cyl
-	base.position.y = 0.035
-	base.material_override = _troop_accent_mat if tier == 2 else _troop_mesh_mat
-	_troop_root.add_child(base)
-
-	if tier == 0:
-		# Infantaria estilizada (peão tático)
-		var body := MeshInstance3D.new()
-		var cone := CylinderMesh.new()
-		cone.top_radius = 0.06
-		cone.bottom_radius = 0.14
-		cone.height = 0.24
-		cone.radial_segments = 12
-		body.mesh = cone
-		body.position.y = 0.18
-		body.material_override = _troop_mesh_mat
-		_troop_root.add_child(body)
-
-		var head := MeshInstance3D.new()
-		var sph := SphereMesh.new()
-		sph.radius = 0.085
-		sph.height = 0.17
-		sph.radial_segments = 12
-		sph.rings = 8
-		head.mesh = sph
-		head.position.y = 0.34
-		head.material_override = _troop_mesh_mat
-		_troop_root.add_child(head)
-	elif tier == 1:
-		# Blindado leve estilizado (5–9 tropas)
-		var hull := MeshInstance3D.new()
-		var box := BoxMesh.new()
-		box.size = Vector3(0.32, 0.13, 0.22)
-		hull.mesh = box
-		hull.position.y = 0.13
-		hull.material_override = _troop_mesh_mat
-		_troop_root.add_child(hull)
-
-		var turret := MeshInstance3D.new()
-		var t_cyl := CylinderMesh.new()
-		t_cyl.top_radius = 0.09
-		t_cyl.bottom_radius = 0.11
-		t_cyl.height = 0.11
-		t_cyl.radial_segments = 12
-		turret.mesh = t_cyl
-		turret.position.y = 0.24
-		turret.material_override = _troop_accent_mat
-		_troop_root.add_child(turret)
-
-		var barrel := MeshInstance3D.new()
-		var b_cyl := CylinderMesh.new()
-		b_cyl.top_radius = 0.025
-		b_cyl.bottom_radius = 0.028
-		b_cyl.height = 0.22
-		barrel.mesh = b_cyl
-		barrel.rotation_degrees = Vector3(0, 0, 90)
-		barrel.position = Vector3(0.14, 0.25, 0)
-		barrel.material_override = _troop_accent_mat
-		_troop_root.add_child(barrel)
-	else:
-		# Cidadela / Exército Pesado (10+ tropas)
-		var tower := MeshInstance3D.new()
-		var cyl := CylinderMesh.new()
-		cyl.top_radius = 0.15
-		cyl.bottom_radius = 0.19
-		cyl.height = 0.32
-		cyl.radial_segments = 8
-		tower.mesh = cyl
-		tower.position.y = 0.22
-		tower.material_override = _troop_mesh_mat
-		_troop_root.add_child(tower)
-
-		var crown := MeshInstance3D.new()
-		var torus := TorusMesh.new()
-		torus.inner_radius = 0.11
-		torus.outer_radius = 0.18
-		crown.mesh = torus
-		crown.position.y = 0.38
-		crown.material_override = _troop_accent_mat
-		_troop_root.add_child(crown)
+static func _get_circle_badge_texture() -> ImageTexture:
+	if _badge_tex_cache != null:
+		return _badge_tex_cache
+	var sz := 64
+	var img := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	var c := Vector2(sz * 0.5, sz * 0.5)
+	var r_outer := sz * 0.48
+	var r_rim := sz * 0.40
+	for y in range(sz):
+		for x in range(sz):
+			var d := Vector2(x + 0.5, y + 0.5).distance_to(c)
+			if d > r_outer:
+				img.set_pixel(x, y, Color(0, 0, 0, 0))
+			elif d > r_rim:
+				var aa := clampf((r_outer - d) * 1.4, 0.0, 1.0)
+				img.set_pixel(x, y, Color(0.04, 0.06, 0.12, aa * 0.92))
+			else:
+				var shade := 1.0 - (d / r_rim) * 0.15
+				img.set_pixel(x, y, Color(shade, shade, shade, 0.94))
+	_badge_tex_cache = ImageTexture.create_from_image(img)
+	return _badge_tex_cache

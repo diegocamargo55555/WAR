@@ -3,7 +3,7 @@ extends Node3D
 
 var _routes_root: Node3D
 var _fx_root: Node3D
-var _route_mat: StandardMaterial3D
+var _dot_mat: StandardMaterial3D
 
 func _ready() -> void:
 	_routes_root = Node3D.new()
@@ -11,15 +11,34 @@ func _ready() -> void:
 	_fx_root = Node3D.new()
 	add_child(_fx_root)
 
-	_route_mat = StandardMaterial3D.new()
-	_route_mat.albedo_color = Color(0.68, 0.84, 0.96, 0.55)
-	_route_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_route_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_route_mat.no_depth_test = false
+	_dot_mat = StandardMaterial3D.new()
+	_dot_mat.albedo_color = Color(0.95, 0.97, 1.0, 0.92)
+	_dot_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_dot_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 
 func build_sea_routes() -> void:
 	for c in _routes_root.get_children():
 		c.queue_free()
+
+	# Coleta todos os polígonos de terra (42 principais + 2 espelhos laterais)
+	# para garantir que o pontilhado apareça SOMENTE sobre o oceano (nunca sobre a terra!)
+	var all_land: Array[PackedVector2Array] = []
+	for tid in MapData.get_territory_ids():
+		var poly: PackedVector2Array = MapData.get_territory(tid)["polygon"]
+		var padded := Geometry2D.offset_polygon(poly, 0.06)
+		all_land.append(padded[0] if not padded.is_empty() else poly)
+
+	for pair in [
+		["vladivostok", WorldGeography.WRAP_VLADIVOSTOK_OFFSET],
+		["alasca", WorldGeography.WRAP_ALASCA_OFFSET],
+	]:
+		var m_raw: PackedVector2Array = MapData.get_territory(pair[0])["polygon"]
+		var m_off: Vector2 = pair[1]
+		var shifted := PackedVector2Array()
+		for p in m_raw:
+			shifted.append(p + m_off)
+		var padded_m := Geometry2D.offset_polygon(shifted, 0.06)
+		all_land.append(padded_m[0] if not padded_m.is_empty() else shifted)
 
 	for route in MapData.SEA_ROUTES:
 		var a_id := str(route[0])
@@ -29,13 +48,12 @@ func build_sea_routes() -> void:
 		var b_pos: Vector2 = MapData.get_territory(b_id)["center"]
 
 		if is_wrap:
-			# Rota transpacífica Alasca <-> Vladivostok nas bordas oeste e leste
-			_add_dashed_arc(Vector3(a_pos.x, 0.14, a_pos.y), Vector3(-12.35, 0.14, a_pos.y), 0.18)
-			_add_dashed_arc(Vector3(b_pos.x, 0.14, b_pos.y), Vector3(12.35, 0.14, b_pos.y), 0.18)
-			_add_wrap_badge(Vector3(-12.1, 0.32, a_pos.y - 0.55), "◄ VLADIVOSTOK")
-			_add_wrap_badge(Vector3(12.1, 0.32, b_pos.y - 0.55), "ALASCA ►")
+			var vl_left := b_pos + WorldGeography.WRAP_VLADIVOSTOK_OFFSET
+			var ak_right := a_pos + WorldGeography.WRAP_ALASCA_OFFSET
+			_add_ocean_dotted_line(vl_left, a_pos, all_land)
+			_add_ocean_dotted_line(b_pos, ak_right, all_land)
 		else:
-			_add_dashed_arc(Vector3(a_pos.x, 0.12, a_pos.y), Vector3(b_pos.x, 0.12, b_pos.y), 0.16)
+			_add_ocean_dotted_line(a_pos, b_pos, all_land)
 
 func show_action_arrow(from_pos: Vector3, to_pos: Vector3, color: Color, duration: float = 0.85) -> void:
 	if duration <= 0.02:
@@ -48,21 +66,22 @@ func show_action_arrow(from_pos: Vector3, to_pos: Vector3, color: Color, duratio
 	mat.albedo_color = color
 	mat.emission_enabled = true
 	mat.emission = color
-	mat.emission_energy_multiplier = 1.6
+	mat.emission_energy_multiplier = 1.4
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 
-	# Trata rota transpacífica (distância X > 14) como duas setas saindo pelas bordas
 	var dist := from_pos.distance_to(to_pos)
-	var arc_height := clampf(dist * 0.22, 0.7, 2.4)
+	var arc_height := clampf(dist * 0.20, 0.65, 2.0)
 	var steps := 14
-	var prev_pt := from_pos + Vector3(0, 0.28, 0)
-	var end_pt := to_pos + Vector3(0, 0.28, 0)
+	var prev_pt := from_pos + Vector3(0, 0.24, 0)
+	var end_pt := to_pos + Vector3(0, 0.24, 0)
 
-	if absf(from_pos.x - to_pos.x) > 14.0:
-		var edge_x := -12.3 if from_pos.x < 0.0 else 12.3
-		end_pt = Vector3(edge_x, 0.35, from_pos.z)
-		arc_height = 0.5
+	if absf(from_pos.x - to_pos.x) > 13.0:
+		if from_pos.x < 0.0:
+			end_pt = to_pos + Vector3(WorldGeography.WRAP_VLADIVOSTOK_OFFSET.x, 0.24, 0.0)
+		else:
+			end_pt = to_pos + Vector3(WorldGeography.WRAP_ALASCA_OFFSET.x, 0.24, 0.0)
+		arc_height = 0.75
 
 	var last_dir := Vector3.FORWARD
 	for i in range(1, steps + 1):
@@ -77,8 +96,8 @@ func show_action_arrow(from_pos: Vector3, to_pos: Vector3, color: Color, duratio
 			last_dir = seg_vec.normalized()
 			var seg := MeshInstance3D.new()
 			var cyl := CylinderMesh.new()
-			cyl.top_radius = 0.055
-			cyl.bottom_radius = 0.055
+			cyl.top_radius = 0.048
+			cyl.bottom_radius = 0.048
 			cyl.height = seg_vec.length()
 			cyl.radial_segments = 8
 			seg.mesh = cyl
@@ -87,12 +106,11 @@ func show_action_arrow(from_pos: Vector3, to_pos: Vector3, color: Color, duratio
 			seg.basis = _basis_from_y(last_dir)
 			arrow_root.add_child(seg)
 
-	# Ponta da seta
 	var tip := MeshInstance3D.new()
 	var cone := CylinderMesh.new()
 	cone.top_radius = 0.001
-	cone.bottom_radius = 0.17
-	cone.height = 0.36
+	cone.bottom_radius = 0.16
+	cone.height = 0.34
 	cone.radial_segments = 10
 	tip.mesh = cone
 	tip.material_override = mat
@@ -114,53 +132,42 @@ func spawn_floating_text(world_pos: Vector3, text: String, color: Color, duratio
 	lbl.no_depth_test = true
 	lbl.font_size = 52
 	lbl.outline_size = 14
-	lbl.pixel_size = 0.0075
+	lbl.pixel_size = 0.0072
 	lbl.modulate = color
-	lbl.outline_modulate = Color(0.04, 0.05, 0.08, 0.95)
-	lbl.position = world_pos + Vector3(0, 0.85, 0)
+	lbl.outline_modulate = Color(0.03, 0.04, 0.08, 0.96)
+	lbl.position = world_pos + Vector3(0, 0.72, 0)
 	_fx_root.add_child(lbl)
 
 	var tw := create_tween().set_parallel(true)
-	tw.tween_property(lbl, "position:y", lbl.position.y + 0.95, duration).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tw.tween_property(lbl, "position:y", lbl.position.y + 0.88, duration).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	tw.tween_property(lbl, "modulate:a", 0.0, duration * 0.65).set_delay(duration * 0.35)
 	tw.chain().tween_callback(lbl.queue_free)
 
-func _add_dashed_arc(p0: Vector3, p1: Vector3, height: float) -> void:
-	var dist := p0.distance_to(p1)
-	var dashes := maxi(3, int(dist / 0.42))
-	for i in range(dashes):
-		var t0 := float(i) / float(dashes)
-		var t1 := minf(1.0, t0 + 0.55 / float(dashes))
-		var a := p0.lerp(p1, t0)
-		a.y += sin(t0 * PI) * height
-		var b := p0.lerp(p1, t1)
-		b.y += sin(t1 * PI) * height
-		var v := b - a
-		if v.length() < 0.01:
-			continue
-		var seg := MeshInstance3D.new()
-		var cyl := CylinderMesh.new()
-		cyl.top_radius = 0.028
-		cyl.bottom_radius = 0.028
-		cyl.height = v.length()
-		cyl.radial_segments = 6
-		seg.mesh = cyl
-		seg.material_override = _route_mat
-		seg.position = (a + b) * 0.5
-		seg.basis = _basis_from_y(v.normalized())
-		_routes_root.add_child(seg)
+func _add_ocean_dotted_line(a2: Vector2, b2: Vector2, all_land: Array[PackedVector2Array]) -> void:
+	var dist := a2.distance_to(b2)
+	var count := maxi(6, int(dist / 0.18))
+	var dot_mesh := SphereMesh.new()
+	dot_mesh.radius = 0.028
+	dot_mesh.height = 0.056
+	dot_mesh.radial_segments = 8
+	dot_mesh.rings = 4
 
-func _add_wrap_badge(pos: Vector3, text: String) -> void:
-	var lbl := Label3D.new()
-	lbl.text = text
-	lbl.rotation_degrees = Vector3(-90, 0, 0)
-	lbl.font_size = 24
-	lbl.outline_size = 8
-	lbl.pixel_size = 0.0055
-	lbl.modulate = Color(0.76, 0.90, 1.0, 0.85)
-	lbl.outline_modulate = Color(0.03, 0.06, 0.12, 0.9)
-	lbl.position = pos
-	_routes_root.add_child(lbl)
+	for i in range(1, count):
+		var t := float(i) / float(count)
+		var pt2 := a2.lerp(b2, t)
+		if _is_inside_any_land(pt2, all_land):
+			continue
+		var m := MeshInstance3D.new()
+		m.mesh = dot_mesh
+		m.material_override = _dot_mat
+		m.position = Vector3(pt2.x, 0.07, pt2.y)
+		_routes_root.add_child(m)
+
+static func _is_inside_any_land(pt: Vector2, all_land: Array[PackedVector2Array]) -> bool:
+	for poly in all_land:
+		if Geometry2D.is_point_in_polygon(pt, poly):
+			return true
+	return false
 
 static func _basis_from_y(dir: Vector3) -> Basis:
 	var up := dir.normalized()

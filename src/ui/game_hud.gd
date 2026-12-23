@@ -3,6 +3,7 @@ extends Control
 
 signal ai_speed_changed(speed: int)
 signal ai_pause_toggled(paused: bool)
+signal map_mode_toggled(use_continents: bool)
 signal reset_camera_requested()
 signal save_requested()
 signal menu_return_setup_requested()
@@ -27,7 +28,9 @@ var _active_name_lbl: Label
 var _phase_pills: Dictionary = {}
 var _speed_btns: Dictionary = {}
 var _pause_btn: Button
+var _map_mode_btn: Button
 var _mute_btn: Button
+var _continent_mode: bool = false
 
 # Left column
 var _players_box: VBoxContainer
@@ -310,6 +313,21 @@ func _build_layout() -> void:
 	)
 	top_row.add_child(_pause_btn)
 
+	# Alternador de Modo de Mapa: Exércitos (padrão da referência) vs Continentes
+	_map_mode_btn = Button.new()
+	_map_mode_btn.text = "⚑ Exércitos"
+	_map_mode_btn.tooltip_text = "Alternar cor do mapa: Exércitos (padrão) ou Continentes"
+	_map_mode_btn.custom_minimum_size = Vector2(114, 30)
+	_map_mode_btn.add_theme_font_size_override("font_size", 12)
+	UITheme.style_button(_map_mode_btn)
+	_map_mode_btn.pressed.connect(func():
+		SoundManager.play_click()
+		_continent_mode = not _continent_mode
+		_map_mode_btn.text = "🗺 Continentes" if _continent_mode else "⚑ Exércitos"
+		map_mode_toggled.emit(_continent_mode)
+	)
+	top_row.add_child(_map_mode_btn)
+
 	# Botões utilitários
 	var cam_btn := Button.new()
 	cam_btn.text = "🗺"
@@ -351,7 +369,7 @@ func _build_layout() -> void:
 	left_col.anchor_bottom = 0.85
 	left_col.offset_left = 12
 	left_col.offset_top = 72
-	left_col.offset_right = 252
+	left_col.offset_right = 232
 	left_col.offset_bottom = 0
 	left_col.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	left_col.add_theme_constant_override("separation", 8)

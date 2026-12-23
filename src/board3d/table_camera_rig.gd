@@ -3,14 +3,14 @@ extends Node3D
 
 var camera: Camera3D
 
-var _target_pos: Vector3 = Vector3(0.0, 0.0, 0.35)
-var _current_pos: Vector3 = Vector3(0.0, 0.0, 0.35)
-var _target_distance: float = 24.5
-var _current_distance: float = 24.5
+var _target_pos: Vector3 = Vector3(0.0, 0.0, 0.15)
+var _current_pos: Vector3 = Vector3(0.0, 0.0, 0.15)
+var _target_distance: float = 25.0
+var _current_distance: float = 25.0
 
 const MIN_DISTANCE: float = 8.0
-const MAX_DISTANCE: float = 38.0
-const PAN_LIMIT_X: float = 11.5
+const MAX_DISTANCE: float = 46.0
+const PAN_LIMIT_X: float = 13.5
 const PAN_LIMIT_Z: float = 6.5
 
 var _dragging: bool = false
@@ -28,16 +28,16 @@ func _ready() -> void:
 	_apply_camera_transform()
 
 func reset_view() -> void:
-	_target_pos = Vector3(0.0, 0.0, 0.35)
+	_target_pos = Vector3(0.0, 0.0, 0.15)
 	var vp := get_viewport()
 	var aspect := 16.0 / 9.0
 	if vp != null:
 		var sz := vp.get_visible_rect().size
 		if sz.y > 0.0:
 			aspect = sz.x / sz.y
-	# Em janelas mais estreitas (ex.: tiling WM), afasta automaticamente para caber os 6 continentes
-	var aspect_scale := clampf((16.0 / 9.0) / maxf(0.85, aspect), 1.0, 1.48)
-	_target_distance = clampf(23.5 * aspect_scale, MIN_DISTANCE, MAX_DISTANCE)
+	# Enquadra o mapa inteiro + os dois espelhos laterais sem cortar pelos painéis laterais
+	var aspect_scale := clampf((16.0 / 9.0) / maxf(0.85, aspect), 1.0, 1.55)
+	_target_distance = clampf(26.5 * aspect_scale, MIN_DISTANCE, MAX_DISTANCE)
 
 func focus_soft(world_pos: Vector3) -> void:
 	# Deslocamento suave apenas se o alvo estiver longe do centro atual
@@ -93,9 +93,9 @@ func _process(delta: float) -> void:
 func _apply_camera_transform() -> void:
 	if camera == null:
 		return
-	# Inclinação suave: mais inclinada no zoom perto (46°) e mais aberta de longe (64°)
+	# Visão limpa quase de cima (~75° na panorâmica, ~56° no zoom tático perto)
 	var zoom_ratio := inverse_lerp(MIN_DISTANCE, MAX_DISTANCE, _current_distance)
-	var pitch_deg := lerpf(46.0, 64.0, zoom_ratio)
+	var pitch_deg := lerpf(56.0, 76.0, zoom_ratio)
 	var pitch_rad := deg_to_rad(pitch_deg)
 	var offset := Vector3(0.0, sin(pitch_rad) * _current_distance, cos(pitch_rad) * _current_distance)
 	camera.global_position = _current_pos + offset
