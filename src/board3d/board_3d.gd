@@ -233,7 +233,7 @@ func _build_continent_callouts() -> void:
 		["eu", "EUROPA\n+5", Vector2(2.35, -3.95), Vector2(0.26, -3.95), Vector2(0.09, -3.26), Vector2(1.22, -4.34)],
 		["af", "ÁFRICA +3", Vector2(-2.55, 4.72), Vector2(-0.57, 4.72), Vector2(-0.23, 4.32), Vector2(-1.52, 4.38)],
 		["as", "ÁSIA +7", Vector2(10.88, -2.18), Vector2(9.52, -2.18), Vector2(9.18, -2.85), Vector2(10.22, -2.54)],
-		["oc", "OCEANIA +2", Vector2(3.55, 4.83), Vector2(6.05, 4.83), Vector2(6.52, 4.32), Vector2(4.78, 4.50)],
+		["oc", "OCEANIA +2", Vector2(3.55, 4.92), Vector2(6.28, 4.92), Vector2(6.68, 4.58), Vector2(4.92, 4.58)],
 	]
 
 	for c in callouts:
