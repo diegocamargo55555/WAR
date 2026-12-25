@@ -5,6 +5,7 @@ var _collapsed: bool = false
 var _filter: String = "all" # "all" | "combat" | "conquest"
 var _entries: Array[Dictionary] = []
 
+var _title: Label
 var _content_box: VBoxContainer
 var _toggle_btn: Button
 var _rich_text: RichTextLabel
@@ -23,12 +24,12 @@ func _ready() -> void:
 	header.add_theme_constant_override("separation", 6)
 	root.add_child(header)
 
-	var title := Label.new()
-	title.text = "LOG DE COMBATE"
-	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title.add_theme_font_size_override("font_size", 14)
-	title.add_theme_color_override("font_color", UITheme.ACCENT_GOLD)
-	header.add_child(title)
+	_title = Label.new()
+	_title.text = "LOG DE COMBATE"
+	_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_title.add_theme_font_size_override("font_size", 14)
+	_title.add_theme_color_override("font_color", UITheme.ACCENT_GOLD)
+	header.add_child(_title)
 
 	_toggle_btn = Button.new()
 	_toggle_btn.text = "»"
@@ -128,5 +129,21 @@ func _rebuild_text() -> void:
 func _on_toggle_collapsed() -> void:
 	_collapsed = not _collapsed
 	_content_box.visible = not _collapsed
+	_title.visible = not _collapsed
 	_toggle_btn.text = "«" if _collapsed else "»"
-	custom_minimum_size = Vector2(56, 0) if _collapsed else Vector2(252, 0)
+	_toggle_btn.tooltip_text = "Expandir Log de Combate" if _collapsed else "Recolher Log de Combate"
+
+	if _collapsed:
+		add_theme_stylebox_override("panel", UITheme.panel_box(UITheme.BG_DARK, UITheme.BORDER_SUBTLE, 8, 1, 6))
+		anchor_bottom = 0.0
+		offset_bottom = offset_top + 40.0
+		custom_minimum_size = Vector2(44, 0)
+		offset_left = offset_right - 44.0
+		reset_size()
+	else:
+		add_theme_stylebox_override("panel", UITheme.panel_box(UITheme.BG_DARK, UITheme.BORDER_SUBTLE, 10, 1, 10))
+		anchor_bottom = 1.0
+		offset_bottom = -14.0
+		custom_minimum_size = Vector2(252, 0)
+		offset_left = offset_right - 252.0
+		reset_size()

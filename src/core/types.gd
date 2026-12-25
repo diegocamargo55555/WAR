@@ -33,6 +33,12 @@ enum AISpeed {
 	TURBO = 3,    # Instant
 }
 
+enum PlayerSlotType {
+	HUMAN,
+	AI,
+	NONE,
+}
+
 const COLOR_IDS: Array[String] = [
 	"red",
 	"blue",
@@ -114,6 +120,16 @@ static func difficulty_label(diff: int) -> String:
 		AIDifficulty.HARD:
 			return "Difícil"
 	return "Médio"
+
+static func slot_type_label(slot_type: int) -> String:
+	match slot_type:
+		PlayerSlotType.HUMAN:
+			return "Humano"
+		PlayerSlotType.AI:
+			return "IA"
+		PlayerSlotType.NONE:
+			return "Não existe"
+	return "?"
 
 static func symbol_label(sym: int) -> String:
 	match sym:

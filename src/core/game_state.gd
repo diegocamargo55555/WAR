@@ -58,6 +58,40 @@ func get_human_player() -> Dictionary:
 			return p
 	return {}
 
+func get_human_players() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for p in players:
+		if not bool(p["is_bot"]):
+			out.append(p)
+	return out
+
+func get_alive_human_players() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for p in players:
+		if not bool(p["is_bot"]) and not bool(p["eliminated"]):
+			out.append(p)
+	return out
+
+func get_human_count() -> int:
+	return get_human_players().size()
+
+func is_hotseat_mode() -> bool:
+	return get_human_count() >= 2
+
+func is_spectator_mode() -> bool:
+	return get_human_count() == 0
+
+func get_hud_subject_player() -> Dictionary:
+	var humans := get_human_players()
+	if humans.is_empty():
+		return {}
+	if humans.size() == 1:
+		return humans[0]
+	var active := get_active_player()
+	if not active.is_empty() and not bool(active["is_bot"]) and not bool(active["eliminated"]):
+		return active
+	return {}
+
 func get_owner(territory_id: String) -> int:
 	if territories.has(territory_id):
 		return int(territories[territory_id]["owner"])

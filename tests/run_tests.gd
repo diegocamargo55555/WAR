@@ -14,6 +14,7 @@ func _init() -> void:
 	_run("Remanejamento: múltiplos deslocamentos de 1 fronteira sem mover 2x", _test_fortify_classic)
 	_run("Objetivos Secretos: 14 objetivos e fallback de destruição de cor", _test_objectives)
 	_run("Save/Load JSON: ida e volta preservando estado", _test_save_load)
+	_run("Modos de Jogadores: Solo, Hotseat (2+ humanos) e Espectador (0 humanos)", _test_player_modes_and_privacy)
 	_run("Simulação Bot vs Bot (2, 4 e 6 jogadores — Objetivos e Dominação)", _test_ai_simulations)
 
 	print("\n=== RESULTADO: %d passou(ram), %d falhou(ram) ===" % [passed, failed])
@@ -318,6 +319,66 @@ func _test_save_load() -> String:
 	for tid in MapData.get_territory_ids():
 		if loaded.get_owner(tid) != engine.state.get_owner(tid) or loaded.get_troops(tid) != engine.state.get_troops(tid):
 			return "Território %s divergiu após load" % tid
+	return ""
+
+func _test_player_modes_and_privacy() -> String:
+	# 1. Modo Espectador (0 humanos)
+	var spec := RulesEngine.new(70)
+	spec.start_new_game({
+		"players": [
+			{"name": "IA 1", "color": "red", "is_bot": true, "difficulty": WarTypes.AIDifficulty.MEDIUM},
+			{"name": "IA 2", "color": "blue", "is_bot": true, "difficulty": WarTypes.AIDifficulty.MEDIUM},
+		],
+		"win_mode": WarTypes.WinMode.SECRET_OBJECTIVES,
+	})
+	if not spec.state.is_spectator_mode() or spec.state.is_hotseat_mode():
+		return "Flags incorretas no modo espectador"
+	if not spec.state.get_hud_subject_player().is_empty():
+		return "HUD subject deveria ser vazio no modo espectador"
+
+	# 2. Modo Solo (1 humano)
+	var solo := _make_2p_engine(71)
+	if solo.state.is_spectator_mode() or solo.state.is_hotseat_mode():
+		return "Flags incorretas no modo solo"
+	solo.state.current_player_index = 1 # turno do bot
+	if int(solo.state.get_hud_subject_player().get("id", -1)) != 0:
+		return "No modo solo, HUD subject deve continuar sendo o humano durante turno da IA"
+
+	# 3. Modo Hotseat (2 humanos + 1 bot)
+	var hot := RulesEngine.new(72)
+	hot.start_new_game({
+		"players": [
+			{"name": "Ana", "color": "red", "is_bot": false, "difficulty": WarTypes.AIDifficulty.MEDIUM},
+			{"name": "Bruno", "color": "blue", "is_bot": false, "difficulty": WarTypes.AIDifficulty.MEDIUM},
+			{"name": "Bot Verde", "color": "green", "is_bot": true, "difficulty": WarTypes.AIDifficulty.MEDIUM},
+		],
+		"win_mode": WarTypes.WinMode.SECRET_OBJECTIVES,
+	})
+	if not hot.state.is_hotseat_mode() or hot.state.is_spectator_mode():
+		return "Flags incorretas no modo hotseat"
+	if int(hot.state.get_hud_subject_player().get("id", -1)) != 0:
+		return "No turno de Ana, HUD subject deveria ser Ana (id 0)"
+	hot.state.current_player_index = 1
+	if int(hot.state.get_hud_subject_player().get("id", -1)) != 1:
+		return "No turno de Bruno, HUD subject deveria ser Bruno (id 1)"
+	hot.state.current_player_index = 2
+	if not hot.state.get_hud_subject_player().is_empty():
+		return "Durante turno de IA em hotseat, HUD subject deveria ser vazio para proteger privacidade"
+
+	# Verifica privacidade de log ao converter objetivo de eliminação em hotseat
+	hot.state.players[0]["objective"] = {
+		"id": "destroy_green",
+		"type": "destroy_color",
+		"target_color": "green",
+		"description": "Destruir Verde",
+	}
+	hot._handle_elimination(2, 1)
+	var last_log := str(hot.state.combat_log[-1]["text"])
+	if last_log.find("Seu objetivo") != -1 or last_log.find("Ana") != -1:
+		return "Log de eliminação em hotseat vazou identidade do jogador: %s" % last_log
+	if last_log.find("Um jogador teve seu objetivo secreto atualizado") == -1:
+		return "Log neutro de atualização de objetivo não encontrado em hotseat: %s" % last_log
+
 	return ""
 
 func _test_ai_simulations() -> String:

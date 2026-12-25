@@ -41,10 +41,11 @@ func start_new_game(config: Dictionary) -> void:
 
 	for i in range(raw_players.size()):
 		var rp: Dictionary = raw_players[i]
+		var cid := str(rp.get("color", WarTypes.COLOR_IDS[i]))
 		state.players.append({
 			"id": i,
-			"name": str(rp.get("name", "Jogador %d" % (i + 1))),
-			"color": str(rp.get("color", WarTypes.COLOR_IDS[i])),
+			"name": str(rp.get("name", WarTypes.color_name(cid))),
+			"color": cid,
 			"is_bot": bool(rp.get("is_bot", i > 0)),
 			"difficulty": int(rp.get("difficulty", WarTypes.AIDifficulty.MEDIUM)),
 			"eliminated": false,
@@ -490,12 +491,20 @@ func _handle_elimination(eliminated_id: int, eliminator_id: int) -> void:
 
 	# Converte objetivos de outros jogadores que miravam esta cor
 	var converted := ObjectiveSystem.handle_player_eliminated(state, eliminated_id, eliminator_id)
+	var hotseat_notified := false
 	for cid_player in converted:
 		var cp := state.get_player(cid_player)
 		if not bool(cp["is_bot"]):
-			_add_log("system",
-				"Seu objetivo foi alterado para conquistar 24 territórios.",
-				"[color=#ffd166][b]Aviso:[/b][/color] Seu objetivo foi alterado para conquistar 24 territórios.")
+			if state.is_hotseat_mode():
+				if not hotseat_notified:
+					hotseat_notified = true
+					_add_log("system",
+						"Um jogador teve seu objetivo secreto atualizado para 24 territórios.",
+						"[color=#ffd166][b]Aviso:[/b][/color] Um jogador teve seu objetivo secreto atualizado para 24 territórios.")
+			else:
+				_add_log("system",
+					"Seu objetivo foi alterado para conquistar 24 territórios.",
+					"[color=#ffd166][b]Aviso:[/b][/color] Seu objetivo foi alterado para conquistar 24 territórios.")
 
 	player_eliminated.emit(eliminated_id, eliminator_id)
 

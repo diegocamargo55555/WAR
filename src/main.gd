@@ -81,6 +81,7 @@ func _connect_hud_signals() -> void:
 	hud.fortify_requested.connect(_on_human_fortify)
 	hud.end_turn_requested.connect(_on_human_end_turn)
 	hud.trade_cards_requested.connect(_on_human_trade_cards)
+	hud.turn_handoff_confirmed.connect(_on_turn_handoff_confirmed)
 
 func _attach_engine(new_engine: RulesEngine) -> void:
 	engine = new_engine
@@ -101,17 +102,22 @@ func _start_new_match(config: Dictionary, initial_speed: int) -> void:
 	_in_match = true
 
 	ai_controller.stop()
+	ai_controller.set_paused(false)
 	ai_controller.set_speed(initial_speed)
+	hud.set_ai_paused_ui(false)
 	hud.set_ai_speed_ui(initial_speed)
+	hud.reset_turn_privacy()
+	hud._close_all_modals()
 	hud.combat_log.clear_log()
+
+	setup_screen.visible = false
+	hud.visible = true
+	board_3d.camera_rig.reset_view()
 
 	var new_engine := RulesEngine.new()
 	_attach_engine(new_engine)
 	engine.start_new_game(config)
 
-	setup_screen.visible = false
-	hud.visible = true
-	board_3d.camera_rig.reset_view()
 	_sync_all()
 	SaveManager.save_game(engine.state)
 
@@ -127,6 +133,11 @@ func _continue_saved_match() -> void:
 	_in_match = true
 
 	ai_controller.stop()
+	ai_controller.set_paused(false)
+	hud.set_ai_paused_ui(false)
+	hud.reset_turn_privacy()
+	hud._close_all_modals()
+
 	var new_engine := RulesEngine.new()
 	_attach_engine(new_engine)
 	engine.load_state(loaded)
@@ -135,10 +146,15 @@ func _continue_saved_match() -> void:
 	setup_screen.visible = false
 	hud.visible = true
 	board_3d.camera_rig.reset_view()
-	_sync_all()
 
-	# Se carregou no turno de um bot, retoma automaticamente
-	ai_controller.start_bot_turn_if_needed()
+	var active := engine.state.get_active_player()
+	if engine.state.phase != WarTypes.Phase.GAME_OVER and not active.is_empty():
+		if bool(active["is_bot"]):
+			ai_controller.call_deferred("start_bot_turn_if_needed")
+		elif engine.state.get_alive_human_players().size() >= 2:
+			hud.open_handoff_modal(active, engine.state.turn_number)
+
+	_sync_all()
 
 func _return_to_setup() -> void:
 	_in_match = false
@@ -167,7 +183,7 @@ func _on_territory_hovered(tid: String) -> void:
 	hud.update_hover_tooltip(engine.state, tid)
 
 func _on_territory_clicked(tid: String) -> void:
-	if not _in_match or engine == null or _blitz_running:
+	if not _in_match or engine == null or _blitz_running or hud.is_modal_open():
 		return
 	var state := engine.state
 	if state.phase == WarTypes.Phase.GAME_OVER or state.has_pending_occupation():
@@ -377,16 +393,28 @@ func _on_state_changed() -> void:
 	if _in_match:
 		_sync_all()
 
-func _on_turn_started(player_id: int, _turn_number: int) -> void:
+func _on_turn_started(player_id: int, turn_number: int) -> void:
 	_selected_from = ""
 	_selected_to = ""
+	hud.reset_turn_privacy()
 	var p := engine.state.get_player(player_id)
 	if not p.is_empty():
 		if bool(p["is_bot"]):
-			ai_controller.start_bot_turn_if_needed()
+			ai_controller.call_deferred("start_bot_turn_if_needed")
 		else:
 			SaveManager.save_game(engine.state)
-			hud.show_toast("Sua vez! Aloque seus reforços.")
+			if engine.state.get_alive_human_players().size() >= 2:
+				hud.open_handoff_modal(p, turn_number)
+			else:
+				hud.show_toast("Sua vez! Aloque seus reforços.")
+
+func _on_turn_handoff_confirmed() -> void:
+	if engine == null:
+		return
+	_sync_all()
+	var active := engine.state.get_active_player()
+	if not active.is_empty():
+		hud.show_toast("Vez de %s! Aloque seus reforços." % active["name"])
 
 func _on_battle_resolved(info: Dictionary) -> void:
 	var attacker := engine.state.get_player(int(info["attacker_id"]))
@@ -421,7 +449,10 @@ func _on_card_traded(player_id: int, troops_gained: int, _bonus_territories: Arr
 	if not bool(p.get("is_bot", false)) or ai_controller.ai_speed <= WarTypes.AISpeed.FAST:
 		SoundManager.play_card_trade()
 	if not bool(p.get("is_bot", false)):
-		hud.show_toast("Troca realizada: +%d exércitos!" % troops_gained)
+		if engine.state.is_hotseat_mode():
+			hud.show_toast("%s trocou cartas: +%d exércitos!" % [p["name"], troops_gained])
+		else:
+			hud.show_toast("Troca realizada: +%d exércitos!" % troops_gained)
 
 func _on_game_over(_winner_id: int, _reason: String) -> void:
 	_blitz_running = false
@@ -451,7 +482,7 @@ func _compute_highlights() -> Dictionary:
 		return h
 	var state := engine.state
 	var active := state.get_active_player()
-	if active.is_empty() or bool(active["is_bot"]) or state.phase == WarTypes.Phase.GAME_OVER:
+	if active.is_empty() or bool(active["is_bot"]) or state.phase == WarTypes.Phase.GAME_OVER or hud.is_handoff_open():
 		return h
 
 	var hid := int(active["id"])

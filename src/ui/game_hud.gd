@@ -17,6 +17,7 @@ signal occupy_confirmed(amount: int)
 signal fortify_requested(amount: int)
 signal end_turn_requested()
 signal trade_cards_requested(indices: Array)
+signal turn_handoff_confirmed()
 
 var combat_log: CombatLogPanel
 var dice_overlay: DiceOverlay
@@ -34,9 +35,12 @@ var _continent_mode: bool = false
 
 # Left column
 var _players_box: VBoxContainer
+var _obj_panel: PanelContainer
+var _obj_title_lbl: Label
 var _objective_body: VBoxContainer
 var _objective_desc: Label
 var _objective_prog: Label
+var _obj_reveal_btn: Button
 var _obj_toggle_btn: Button
 var _cards_btn: Button
 
@@ -58,6 +62,7 @@ var _occ_quick_row: HBoxContainer
 var _occ_confirm_btn: Button
 
 var _cards_modal: PanelContainer
+var _cards_title_lbl: Label
 var _cards_info_lbl: Label
 var _cards_grid: GridContainer
 var _cards_trade_btn: Button
@@ -72,6 +77,15 @@ var _victory_stats: VBoxContainer
 
 var _menu_modal: PanelContainer
 
+var _handoff_modal: PanelContainer
+var _handoff_dot: ColorRect
+var _handoff_title: Label
+var _handoff_desc: Label
+var _handoff_btn: Button
+
+var _obj_confirm_modal: PanelContainer
+var _obj_confirm_desc: Label
+
 # Estado UI local
 var _reinforce_step: int = 1
 var _selected_dice: int = 3
@@ -83,6 +97,7 @@ var _selected_to: String = ""
 var _ai_speed: int = WarTypes.AISpeed.NORMAL
 var _ai_paused: bool = false
 var _obj_collapsed: bool = false
+var _objective_revealed: bool = false
 var _toast_tween: Tween
 
 func _ready() -> void:
@@ -101,6 +116,75 @@ func set_ai_speed_ui(speed: int) -> void:
 			UITheme.style_gold_button(_speed_btns[s])
 		else:
 			UITheme.style_button(_speed_btns[s], UITheme.BG_CARD, UITheme.BORDER_SUBTLE, UITheme.TEXT_MUTED, 6)
+
+func set_ai_paused_ui(paused: bool) -> void:
+	_ai_paused = paused
+	if _pause_btn != null:
+		_pause_btn.text = "▶" if _ai_paused else "⏸"
+		if _ai_paused:
+			UITheme.style_danger_button(_pause_btn)
+		else:
+			UITheme.style_button(_pause_btn)
+
+func reset_turn_privacy() -> void:
+	_objective_revealed = false
+
+func is_objective_revealed() -> bool:
+	return _objective_revealed
+
+func is_objective_confirm_open() -> bool:
+	return _obj_confirm_modal != null and _obj_confirm_modal.visible
+
+func open_objective_confirm_modal() -> void:
+	if _obj_confirm_modal == null or _last_state == null:
+		return
+	var subject := _last_state.get_hud_subject_player()
+	if subject.is_empty():
+		return
+	var pname := str(subject.get("name", ""))
+	if _last_state.is_hotseat_mode():
+		_obj_confirm_desc.text = "Tem certeza de que ninguém está olhando para a tela?\n\nApenas %s deve ver este objetivo secreto." % pname
+	else:
+		_obj_confirm_desc.text = "Tem certeza de que ninguém está olhando para a tela?\n\nSeu objetivo secreto será exibido."
+	_show_modal(_obj_confirm_modal)
+
+func confirm_reveal_objective() -> void:
+	_objective_revealed = true
+	if is_objective_confirm_open():
+		_close_all_modals()
+	if _last_engine != null:
+		sync(_last_engine, _selected_from, _selected_to)
+
+func toggle_objective_reveal() -> void:
+	if _objective_revealed:
+		_objective_revealed = false
+		if _last_engine != null:
+			sync(_last_engine, _selected_from, _selected_to)
+	else:
+		open_objective_confirm_modal()
+
+func is_handoff_open() -> bool:
+	return _handoff_modal != null and _handoff_modal.visible
+
+func open_handoff_modal(player: Dictionary, turn_number: int) -> void:
+	if _handoff_modal == null or player.is_empty():
+		return
+	_objective_revealed = false
+	var pname := str(player.get("name", "Jogador"))
+	var cid := str(player.get("color", "red"))
+	_handoff_dot.color = WarTypes.color_main(cid)
+	_handoff_title.text = "VEZ DE %s" % pname.to_upper()
+	_handoff_desc.text = "Turno %d • Exército %s\nPasse o controle para %s antes de visualizar cartas e objetivo secreto." % [
+		turn_number, WarTypes.color_name(cid), pname
+	]
+	_handoff_btn.text = "▶ Iniciar Turno de %s" % pname
+	_show_modal(_handoff_modal)
+
+func confirm_handoff() -> void:
+	if not is_handoff_open():
+		return
+	_close_all_modals()
+	turn_handoff_confirmed.emit()
 
 func show_toast(msg: String, is_error: bool = false) -> void:
 	if _toast_lbl == null:
@@ -144,14 +228,22 @@ func sync(engine: RulesEngine, selected_from: String, selected_to: String) -> vo
 
 	var state := engine.state
 	var active := state.get_active_player()
-	var human := state.get_human_player()
+	var subject := state.get_hud_subject_player()
+	var is_hotseat := state.is_hotseat_mode()
+	var is_spectator := state.is_spectator_mode()
 	var is_human_turn := not active.is_empty() and not bool(active["is_bot"]) and state.phase != WarTypes.Phase.GAME_OVER
 
 	# Top bar
 	_turn_lbl.text = "TURNO %d" % state.turn_number
 	if not active.is_empty():
 		_active_dot.color = WarTypes.color_main(str(active["color"]))
-		var tag := "SUA VEZ" if not bool(active["is_bot"]) else "BOT • %s" % WarTypes.difficulty_label(int(active["difficulty"]))
+		var tag := ""
+		if bool(active["is_bot"]):
+			tag = "BOT • %s" % WarTypes.difficulty_label(int(active["difficulty"]))
+		elif is_hotseat:
+			tag = "HUMANO"
+		else:
+			tag = "SUA VEZ"
 		_active_name_lbl.text = "%s (%s)" % [active["name"], tag]
 
 	for ph in _phase_pills.keys():
@@ -166,42 +258,82 @@ func sync(engine: RulesEngine, selected_from: String, selected_to: String) -> vo
 	# Placar
 	_rebuild_scoreboard(state)
 
-	# Objetivo & Cartas do humano
-	if not human.is_empty():
-		var hid := int(human["id"])
-		var obj: Dictionary = human.get("objective", {})
-		_objective_desc.text = str(obj.get("description", ""))
-		_objective_prog.text = "Progresso: %s" % ObjectiveSystem.get_progress_text(state, hid)
+	# Objetivo & Cartas (adaptado para Solo, Hotseat e Modo Espectador)
+	if is_spectator:
+		_obj_panel.visible = false
+		_cards_btn.visible = false
+	elif subject.is_empty():
+		_obj_panel.visible = true
+		_obj_title_lbl.text = "🎯 OBJETIVOS SECRETOS"
+		_obj_reveal_btn.visible = false
+		_objective_desc.text = "🔒 Oculto durante o turno da IA."
+		_objective_prog.visible = false
+		_cards_btn.visible = true
+		_cards_btn.disabled = true
+		_cards_btn.text = "🃏 Cartas (turno da IA)"
+		UITheme.style_button(_cards_btn)
+	else:
+		_obj_panel.visible = true
+		_cards_btn.visible = true
+		_obj_title_lbl.text = ("🎯 OBJETIVO • %s" % subject["name"]) if is_hotseat else "🎯 SEU OBJETIVO"
 
-		var hand: Array = human["cards"]
-		var can_trade := engine.can_trade_cards(hid)
-		var must_trade := engine.must_trade_cards(hid)
-		_cards_btn.text = "🃏 Cartas (%d)%s" % [hand.size(), " — TROCA OBRIGATÓRIA!" if must_trade else (" — Troca disponível!" if can_trade else "")]
-		if must_trade:
-			UITheme.style_danger_button(_cards_btn)
-		elif can_trade:
-			UITheme.style_gold_button(_cards_btn)
-		else:
+		if is_handoff_open():
+			_obj_reveal_btn.visible = false
+			_objective_desc.text = "🔒 Aguardando %s iniciar o turno..." % subject["name"]
+			_objective_prog.visible = false
+			_cards_btn.disabled = true
+			_cards_btn.text = "🃏 Cartas (bloqueado)"
 			UITheme.style_button(_cards_btn)
+		else:
+			var hid := int(subject["id"])
+			var obj: Dictionary = subject.get("objective", {})
+			var need_privacy := state.win_mode == WarTypes.WinMode.SECRET_OBJECTIVES
+			if need_privacy:
+				_obj_reveal_btn.visible = true
+				if _objective_revealed:
+					_obj_reveal_btn.text = "🙈 Ocultar Objetivo"
+					_objective_desc.text = str(obj.get("description", ""))
+					_objective_prog.text = "Progresso: %s" % ObjectiveSystem.get_progress_text(state, hid)
+					_objective_prog.visible = true
+				else:
+					_obj_reveal_btn.text = "👁 Revelar Objetivo"
+					_objective_desc.text = "🔒 Objetivo secreto oculto. Clique abaixo para revelar."
+					_objective_prog.visible = false
+			else:
+				_obj_reveal_btn.visible = false
+				_objective_desc.text = str(obj.get("description", ""))
+				_objective_prog.text = "Progresso: %s" % ObjectiveSystem.get_progress_text(state, hid)
+				_objective_prog.visible = true
+
+			var hand: Array = subject["cards"]
+			var can_trade := engine.can_trade_cards(hid)
+			var must_trade := engine.must_trade_cards(hid)
+			var cards_prefix := ("🃏 Cartas de %s (%d)" % [subject["name"], hand.size()]) if is_hotseat else ("🃏 Cartas (%d)" % hand.size())
+			_cards_btn.disabled = false
+			_cards_btn.text = "%s%s" % [cards_prefix, " — TROCA OBRIGATÓRIA!" if must_trade else (" — Troca disponível!" if can_trade else "")]
+			if must_trade:
+				UITheme.style_danger_button(_cards_btn)
+			elif can_trade:
+				UITheme.style_gold_button(_cards_btn)
+			else:
+				UITheme.style_button(_cards_btn)
 
 	# Barra contextual inferior
 	_rebuild_action_bar(engine, is_human_turn)
 
-	# Modal de ocupação (se pendente no turno humano)
-	if is_human_turn and state.has_pending_occupation():
+	# Modais de estado
+	if state.phase == WarTypes.Phase.GAME_OVER:
+		_open_victory_modal(state)
+	elif is_human_turn and state.has_pending_occupation() and not is_handoff_open():
 		_open_occupation_modal(state.pending_occupation)
 	elif _occupation_modal.visible:
 		_close_all_modals()
 
-	# Modal de vitória
-	if state.phase == WarTypes.Phase.GAME_OVER:
-		_open_victory_modal(state)
-
 func open_cards_modal() -> void:
-	if _last_engine == null:
+	if _last_engine == null or is_handoff_open():
 		return
-	var human := _last_state.get_human_player()
-	if human.is_empty():
+	var subject := _last_state.get_hud_subject_player()
+	if subject.is_empty():
 		return
 	_selected_card_indices.clear()
 	_refresh_cards_modal()
@@ -237,7 +369,7 @@ func _build_layout() -> void:
 	top_row.add_child(_active_dot)
 
 	_active_name_lbl = Label.new()
-	_active_name_lbl.text = "Você"
+	_active_name_lbl.text = ""
 	_active_name_lbl.add_theme_font_size_override("font_size", 15)
 	_active_name_lbl.add_theme_color_override("font_color", UITheme.TEXT_PRIMARY)
 	top_row.add_child(_active_name_lbl)
@@ -394,22 +526,22 @@ func _build_layout() -> void:
 	score_v.add_child(_players_box)
 
 	# Cartão de objetivo secreto
-	var obj_panel := PanelContainer.new()
-	obj_panel.add_theme_stylebox_override("panel", UITheme.panel_box(UITheme.BG_DARK, UITheme.BORDER_GOLD, 10, 1, 10))
-	left_col.add_child(obj_panel)
+	_obj_panel = PanelContainer.new()
+	_obj_panel.add_theme_stylebox_override("panel", UITheme.panel_box(UITheme.BG_DARK, UITheme.BORDER_GOLD, 10, 1, 10))
+	left_col.add_child(_obj_panel)
 
 	var obj_v := VBoxContainer.new()
 	obj_v.add_theme_constant_override("separation", 6)
-	obj_panel.add_child(obj_v)
+	_obj_panel.add_child(obj_v)
 
 	var obj_hdr := HBoxContainer.new()
 	obj_v.add_child(obj_hdr)
-	var obj_t := Label.new()
-	obj_t.text = "🎯 SEU OBJETIVO"
-	obj_t.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	obj_t.add_theme_font_size_override("font_size", 12)
-	obj_t.add_theme_color_override("font_color", UITheme.ACCENT_GOLD)
-	obj_hdr.add_child(obj_t)
+	_obj_title_lbl = Label.new()
+	_obj_title_lbl.text = "🎯 SEU OBJETIVO"
+	_obj_title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_obj_title_lbl.add_theme_font_size_override("font_size", 12)
+	_obj_title_lbl.add_theme_color_override("font_color", UITheme.ACCENT_GOLD)
+	obj_hdr.add_child(_obj_title_lbl)
 
 	_obj_toggle_btn = Button.new()
 	_obj_toggle_btn.text = "−"
@@ -437,6 +569,18 @@ func _build_layout() -> void:
 	_objective_prog.add_theme_font_size_override("font_size", 11)
 	_objective_prog.add_theme_color_override("font_color", UITheme.ACCENT_CYAN)
 	_objective_body.add_child(_objective_prog)
+
+	_obj_reveal_btn = Button.new()
+	_obj_reveal_btn.text = "👁 Revelar Objetivo"
+	_obj_reveal_btn.custom_minimum_size = Vector2(0, 28)
+	_obj_reveal_btn.add_theme_font_size_override("font_size", 11)
+	_obj_reveal_btn.visible = false
+	UITheme.style_button(_obj_reveal_btn)
+	_obj_reveal_btn.pressed.connect(func():
+		SoundManager.play_click()
+		toggle_objective_reveal()
+	)
+	_objective_body.add_child(_obj_reveal_btn)
 
 	# Botão de Cartas
 	_cards_btn = Button.new()
@@ -551,7 +695,8 @@ func _rebuild_scoreboard(state: GameState) -> void:
 
 		var nm := Label.new()
 		nm.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		nm.text = str(p["name"]) + (" ☠" if elim else "")
+		var kind_icon := "🤖 " if bool(p["is_bot"]) else "👤 "
+		nm.text = kind_icon + str(p["name"]) + (" ☠" if elim else "")
 		nm.add_theme_font_size_override("font_size", 12)
 		nm.add_theme_color_override("font_color", UITheme.TEXT_MUTED if elim else (UITheme.ACCENT_GOLD if is_act else UITheme.TEXT_PRIMARY))
 		h.add_child(nm)
@@ -581,12 +726,27 @@ func _rebuild_action_bar(engine: RulesEngine, is_human_turn: bool) -> void:
 	if not is_human_turn:
 		var bot := state.get_active_player()
 		var lbl := Label.new()
-		lbl.text = "🤖 Turno de %s (%s) — Fase: %s   |   Use os controles 1x / 2x / 4x / ⚡ no topo" % [
-			bot["name"], WarTypes.difficulty_label(int(bot["difficulty"])), WarTypes.phase_label(state.phase)
-		]
+		if state.is_spectator_mode():
+			lbl.text = "🤖 Modo Espectador • Turno de %s (%s) — Fase: %s   |   Use 1x / 2x / 4x / ⚡ ou ⏸ no topo" % [
+				bot["name"], WarTypes.difficulty_label(int(bot["difficulty"])), WarTypes.phase_label(state.phase)
+			]
+		else:
+			lbl.text = "🤖 Turno de %s (%s) — Fase: %s   |   Use os controles 1x / 2x / 4x / ⚡ no topo" % [
+				bot["name"], WarTypes.difficulty_label(int(bot["difficulty"])), WarTypes.phase_label(state.phase)
+			]
 		lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		lbl.add_theme_font_size_override("font_size", 13)
 		lbl.add_theme_color_override("font_color", UITheme.TEXT_MUTED)
+		_action_box.add_child(lbl)
+		return
+
+	if is_handoff_open():
+		var active_p := state.get_active_player()
+		var lbl := Label.new()
+		lbl.text = "🔒 Aguardando %s confirmar o início do turno..." % str(active_p.get("name", "jogador"))
+		lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		lbl.add_theme_font_size_override("font_size", 13)
+		lbl.add_theme_color_override("font_color", UITheme.ACCENT_GOLD)
 		_action_box.add_child(lbl)
 		return
 
@@ -894,12 +1054,12 @@ func _build_modals() -> void:
 	cv.add_theme_constant_override("separation", 12)
 	_cards_modal.add_child(cv)
 
-	var ct := Label.new()
-	ct.text = "🃏 SUAS CARTAS DE TERRITÓRIO"
-	ct.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	ct.add_theme_font_size_override("font_size", 20)
-	ct.add_theme_color_override("font_color", UITheme.ACCENT_GOLD)
-	cv.add_child(ct)
+	_cards_title_lbl = Label.new()
+	_cards_title_lbl.text = "🃏 SUAS CARTAS DE TERRITÓRIO"
+	_cards_title_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_cards_title_lbl.add_theme_font_size_override("font_size", 20)
+	_cards_title_lbl.add_theme_color_override("font_color", UITheme.ACCENT_GOLD)
+	cv.add_child(_cards_title_lbl)
 
 	_cards_info_lbl = Label.new()
 	_cards_info_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -1015,6 +1175,101 @@ func _build_modals() -> void:
 	_add_menu_button(mv, "⚙ Voltar para Configuração", "normal", _on_menu_return_setup)
 	_add_menu_button(mv, "✕ Sair do Jogo", "danger", _on_menu_quit)
 
+	# --- MODAL DE PASSAGEM DE TURNO (HOTSEAT) ---
+	_handoff_modal = PanelContainer.new()
+	_handoff_modal.visible = false
+	_handoff_modal.custom_minimum_size = Vector2(460, 0)
+	_handoff_modal.add_theme_stylebox_override("panel", UITheme.panel_box(UITheme.BG_CARD, UITheme.BORDER_GOLD, 16, 2, 24))
+	center.add_child(_handoff_modal)
+
+	var hv := VBoxContainer.new()
+	hv.add_theme_constant_override("separation", 14)
+	_handoff_modal.add_child(hv)
+
+	var h_hdr := HBoxContainer.new()
+	h_hdr.alignment = BoxContainer.ALIGNMENT_CENTER
+	h_hdr.add_theme_constant_override("separation", 10)
+	hv.add_child(h_hdr)
+
+	_handoff_dot = ColorRect.new()
+	_handoff_dot.custom_minimum_size = Vector2(22, 22)
+	_handoff_dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	h_hdr.add_child(_handoff_dot)
+
+	_handoff_title = Label.new()
+	_handoff_title.text = "VEZ DO JOGADOR"
+	_handoff_title.add_theme_font_size_override("font_size", 24)
+	_handoff_title.add_theme_color_override("font_color", UITheme.ACCENT_GOLD)
+	h_hdr.add_child(_handoff_title)
+
+	_handoff_desc = Label.new()
+	_handoff_desc.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_handoff_desc.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_handoff_desc.add_theme_font_size_override("font_size", 14)
+	_handoff_desc.add_theme_color_override("font_color", UITheme.TEXT_PRIMARY)
+	hv.add_child(_handoff_desc)
+
+	_handoff_btn = Button.new()
+	_handoff_btn.text = "▶ Iniciar Turno"
+	_handoff_btn.custom_minimum_size = Vector2(0, 44)
+	_handoff_btn.add_theme_font_size_override("font_size", 15)
+	UITheme.style_gold_button(_handoff_btn)
+	_handoff_btn.pressed.connect(func():
+		SoundManager.play_click()
+		confirm_handoff()
+	)
+	hv.add_child(_handoff_btn)
+
+	# --- MODAL DE CONFIRMAÇÃO PARA REVELAR OBJETIVO ---
+	_obj_confirm_modal = PanelContainer.new()
+	_obj_confirm_modal.visible = false
+	_obj_confirm_modal.custom_minimum_size = Vector2(460, 0)
+	_obj_confirm_modal.add_theme_stylebox_override("panel", UITheme.panel_box(UITheme.BG_CARD, UITheme.BORDER_GOLD, 16, 2, 24))
+	center.add_child(_obj_confirm_modal)
+
+	var ocv := VBoxContainer.new()
+	ocv.add_theme_constant_override("separation", 14)
+	_obj_confirm_modal.add_child(ocv)
+
+	var oc_title := Label.new()
+	oc_title.text = "⚠ CONFIRMAÇÃO DE PRIVACIDADE"
+	oc_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	oc_title.add_theme_font_size_override("font_size", 20)
+	oc_title.add_theme_color_override("font_color", UITheme.ACCENT_GOLD)
+	ocv.add_child(oc_title)
+
+	_obj_confirm_desc = Label.new()
+	_obj_confirm_desc.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_obj_confirm_desc.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_obj_confirm_desc.add_theme_font_size_override("font_size", 14)
+	_obj_confirm_desc.add_theme_color_override("font_color", UITheme.TEXT_PRIMARY)
+	ocv.add_child(_obj_confirm_desc)
+
+	var oc_btns := HBoxContainer.new()
+	oc_btns.alignment = BoxContainer.ALIGNMENT_CENTER
+	oc_btns.add_theme_constant_override("separation", 10)
+	ocv.add_child(oc_btns)
+
+	var oc_cancel := Button.new()
+	oc_cancel.text = "Cancelar"
+	oc_cancel.custom_minimum_size = Vector2(120, 40)
+	UITheme.style_button(oc_cancel)
+	oc_cancel.pressed.connect(func():
+		SoundManager.play_click()
+		_close_all_modals()
+	)
+	oc_btns.add_child(oc_cancel)
+
+	var oc_confirm := Button.new()
+	oc_confirm.text = "👁 Sim, ninguém está olhando"
+	oc_confirm.custom_minimum_size = Vector2(220, 40)
+	UITheme.style_gold_button(oc_confirm)
+	oc_confirm.pressed.connect(func():
+		SoundManager.play_click()
+		confirm_reveal_objective()
+	)
+	oc_btns.add_child(oc_confirm)
+
 func _add_menu_button(parent: VBoxContainer, label: String, style_kind: String, cb: Callable) -> void:
 	var b := Button.new()
 	b.text = label
@@ -1051,6 +1306,8 @@ func _show_modal(modal: PanelContainer) -> void:
 	_cards_modal.visible = false
 	_victory_modal.visible = false
 	_menu_modal.visible = false
+	_handoff_modal.visible = false
+	_obj_confirm_modal.visible = false
 	modal.visible = true
 	_modal_backdrop.visible = true
 
@@ -1060,6 +1317,8 @@ func _close_all_modals() -> void:
 	_cards_modal.visible = false
 	_victory_modal.visible = false
 	_menu_modal.visible = false
+	_handoff_modal.visible = false
+	_obj_confirm_modal.visible = false
 
 func _open_occupation_modal(po: Dictionary) -> void:
 	var from_name: String = MapData.get_territory(str(po["from"]))["name"]
@@ -1093,13 +1352,16 @@ func _refresh_cards_modal() -> void:
 	for c in _cards_grid.get_children():
 		c.queue_free()
 
-	var human := _last_state.get_human_player()
-	var hid := int(human["id"])
-	var hand: Array = human["cards"]
+	var subject := _last_state.get_hud_subject_player()
+	if subject.is_empty():
+		return
+	var hid := int(subject["id"])
+	var hand: Array = subject["cards"]
 	var next_val := CardSystem.get_trade_value(_last_state.completed_trades)
 	var can_trade := _last_engine.can_trade_cards(hid)
 	var must_trade := _last_engine.must_trade_cards(hid)
 
+	_cards_title_lbl.text = ("🃏 CARTAS DE %s" % str(subject["name"]).to_upper()) if _last_state.is_hotseat_mode() else "🃏 SUAS CARTAS DE TERRITÓRIO"
 	_cards_info_lbl.text = "Próxima troca vale +%d exércitos (+2 extras em territórios seus).\nCombinação: 3 símbolos iguais, 3 diferentes ou com Coringa." % next_val
 	_cards_close_btn.disabled = must_trade
 
@@ -1152,12 +1414,14 @@ func _on_card_clicked(idx: int) -> void:
 func _on_auto_trade_pressed() -> void:
 	if _last_engine == null:
 		return
-	var human := _last_state.get_human_player()
-	var hid := int(human["id"])
+	var subject := _last_state.get_hud_subject_player()
+	if subject.is_empty():
+		return
+	var hid := int(subject["id"])
 	var owned_map := {}
 	for tid in _last_state.get_player_territories(hid):
 		owned_map[tid] = true
-	var best := CardSystem.pick_best_set(human["cards"], owned_map)
+	var best := CardSystem.pick_best_set(subject["cards"], owned_map)
 	if not best.is_empty():
 		trade_cards_requested.emit(best)
 		_close_all_modals()
